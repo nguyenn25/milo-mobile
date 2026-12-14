@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import {
   View,
   Text,
@@ -7,13 +7,23 @@ import {
   StyleSheet,
   SafeAreaView,
   Modal,
-  Alert,
+  ScrollView,
+  ActivityIndicator,
+  Platform,
 } from 'react-native';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { Ionicons } from '@expo/vector-icons';
 import { RootStackParamList } from '../types/milo';
 import { useMilo } from '../context/MiloContext';
 import { LiveCameraCard } from '../components/LiveCameraCard';
+import {
+  BatteryIcon,
+  SettingsIcon,
+  ChevronDownIcon,
+  MicIcon,
+  CloseIcon,
+  AlertCircleIcon,
+} from '../components/Icons';
+import { buildSimulatedSensors, queryMiloLlm } from '../services/miloAi';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Dashboard'>;
 
@@ -24,32 +34,148 @@ export const DashboardScreen: React.FC<Props> = ({ navigation }) => {
     robotState,
     batteryPercent,
     safety,
-    pin,
+    verifyManualPin,
+    showToast,
     sendAiCommand,
     selectWaypoint,
     setRobotState,
   } = useMilo();
 
   const [command, setCommand] = useState('');
+  const [isSendingAi, setIsSendingAi] = useState(false);
+  const [aiResponse, setAiResponse] = useState<string | null>(null);
+
   const [isListening, setIsListening] = useState(false);
+  const [micStatus, setMicStatus] = useState<string>('Mic ready — tap icon to test & dictate');
+  const [transcript, setTranscript] = useState<string>('');
+  const recognitionRef = useRef<any>(null);
+
   const [selectedRoom, setSelectedRoom] = useState<string | null>(null);
   const [roomModalOpen, setRoomModalOpen] = useState(false);
+
   const [pinModalOpen, setPinModalOpen] = useState(false);
   const [verifyPin, setVerifyPin] = useState('');
+  const [pinError, setPinError] = useState<string | null>(null);
 
-  const handleAiSubmit = () => {
-    if (!command.trim()) return;
-    sendAiCommand(command.trim());
+  const handleAiSubmit = async () => {
+    const cleanCmd = command.trim();
+    if (!cleanCmd) {
+      showToast('Enter a command for MILO first.', 'error');
+      return;
+    }
+
+    sendAiCommand(cleanCmd);
+    setIsSendingAi(true);
+    setAiResponse(null);
+
+    const sensors = buildSimulatedSensors(batteryPercent, selectedRoom, robotState);
+    const result = await queryMiloLlm(cleanCmd, sensors);
+
+    setIsSendingAi(false);
+
+    if (!result.ok) {
+      setRobotState('Standby');
+      showToast(result.error || 'Failed to get response from MILO AI.', 'error');
+      return;
+    }
+
+    setAiResponse(result.reply);
     setCommand('');
+    showToast('MILO processed your command.', 'success');
   };
 
-  const handleMicToggle = () => {
-    setIsListening((prev) => !prev);
+  const stopSpeechRecognition = () => {
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        // Ignore already-stopped recognition
+      }
+      recognitionRef.current = null;
+    }
+    setIsListening(false);
+  };
+
+  const handleMicToggle = async () => {
+    if (isListening) {
+      stopSpeechRecognition();
+      setMicStatus('Microphone stopped');
+      return;
+    }
+
+    // 1. Hardware microphone check via MediaDevices API
+    if (
+      Platform.OS === 'web' &&
+      typeof navigator !== 'undefined' &&
+      navigator.mediaDevices?.getUserMedia
+    ) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        stream.getTracks().forEach((track) => track.stop());
+        setMicStatus('Mic hardware verified • Listening...');
+      } catch {
+        const errMsg = 'Microphone access denied or no mic detected.';
+        setMicStatus(errMsg);
+        showToast(errMsg, 'error');
+        return;
+      }
+    } else if (Platform.OS === 'web') {
+      const errMsg = 'Microphone API unavailable in this browser context.';
+      setMicStatus(errMsg);
+      showToast(errMsg, 'error');
+      return;
+    }
+
+    setIsListening(true);
+
+    // 2. Web Speech API live speech-to-text when supported
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      const SpeechRecognition =
+        (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+
+      if (SpeechRecognition) {
+        const recognition = new SpeechRecognition();
+        recognition.lang = 'en-US';
+        recognition.interimResults = true;
+        recognition.continuous = false;
+
+        recognition.onresult = (event: any) => {
+          let combined = '';
+          for (let i = 0; i < event.results.length; i++) {
+            combined += event.results[i][0].transcript;
+          }
+          setTranscript(combined);
+          setCommand(combined);
+        };
+
+        recognition.onerror = (event: any) => {
+          const msg = `Speech recognition error: ${event.error || 'unknown'}`;
+          setMicStatus(msg);
+          showToast(msg, 'error');
+          setIsListening(false);
+        };
+
+        recognition.onend = () => {
+          setIsListening(false);
+          setMicStatus('Mic hardware verified • Transcript ready');
+        };
+
+        recognitionRef.current = recognition;
+        recognition.start();
+        return;
+      }
+    }
+
+    // Fallback when browser exposes getUserMedia but lacks SpeechRecognition
+    setMicStatus('Mic verified (SpeechRecognition API unsupported in this browser)');
+    showToast('Microphone hardware verified, but browser speech-to-text is unavailable.', 'info');
+    setIsListening(false);
   };
 
   const handleOpenManualDrive = () => {
     if (safety.requirePinForManualDrive) {
       setVerifyPin('');
+      setPinError(null);
       setPinModalOpen(true);
     } else {
       setRobotState('Manual Drive');
@@ -57,84 +183,145 @@ export const DashboardScreen: React.FC<Props> = ({ navigation }) => {
     }
   };
 
+  const closePinModal = () => {
+    setPinModalOpen(false);
+    setVerifyPin('');
+    setPinError(null);
+  };
+
   const handleConfirmPin = () => {
-    if (verifyPin === pin) {
-      setPinModalOpen(false);
-      setRobotState('Manual Drive');
-      navigation.navigate('ManualDrive');
-    } else {
-      Alert.alert('Invalid PIN', 'Enter your session PIN to unlock Manual Drive.');
+    const check = verifyManualPin(verifyPin);
+    if (!check.ok) {
+      setPinError(check.error ?? 'Invalid PIN.');
+      return;
     }
+    closePinModal();
+    setRobotState('Manual Drive');
+    navigation.navigate('ManualDrive');
   };
 
   return (
     <SafeAreaView style={styles.container}>
-      <View style={styles.content}>
+      <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
+        {/* Top Bar */}
         <View style={styles.topBar}>
           <View style={styles.statusPill}>
-            <View style={styles.statusDot} />
+            <View
+              style={[
+                styles.statusDot,
+                robotState === 'Safety Stopped'
+                  ? { backgroundColor: '#DC2626' }
+                  : robotState === 'Navigating'
+                  ? { backgroundColor: '#0284C7' }
+                  : { backgroundColor: '#16A34A' },
+              ]}
+            />
             <Text style={styles.statusText}>{robotState}</Text>
           </View>
 
           <View style={styles.topRight}>
             <View style={styles.batteryRow}>
-              <Ionicons name="battery-charging-outline" size={20} color="#1E1E1E" />
+              <BatteryIcon size={22} color="#16A34A" percent={batteryPercent} />
               <Text style={styles.batteryText}>{batteryPercent}%</Text>
             </View>
             <TouchableOpacity onPress={() => navigation.navigate('Settings')} hitSlop={10}>
-              <Ionicons name="settings-outline" size={22} color="#1E1E1E" />
+              <SettingsIcon size={22} color="#0F172A" />
             </TouchableOpacity>
           </View>
         </View>
 
-        <LiveCameraCard height={210} />
+        <LiveCameraCard height={190} />
 
-        <View>
+        {/* Enlarged AI Command Box */}
+        <View style={styles.sectionCard}>
           <Text style={styles.label}>AI Command</Text>
           <View style={[styles.commandBox, isListening && styles.commandBoxActive]}>
             <TextInput
               style={styles.commandInput}
               placeholder={isListening ? 'Listening...' : 'What would you like MILO to do?'}
-              placeholderTextColor="#8E8E8E"
+              placeholderTextColor="#94A3B8"
               value={command}
               onChangeText={setCommand}
-              onSubmitEditing={handleAiSubmit}
-              returnKeyType="send"
+              multiline
+              numberOfLines={2}
+              textAlignVertical="top"
             />
-            <TouchableOpacity onPress={handleMicToggle} hitSlop={10}>
-              <Ionicons
-                name={isListening ? 'mic' : 'mic-outline'}
-                size={21}
-                color={isListening ? '#C62828' : '#1E1E1E'}
-              />
-            </TouchableOpacity>
+            <View style={styles.commandActions}>
+              <TouchableOpacity
+                style={[styles.micBtn, isListening && styles.micBtnActive]}
+                onPress={handleMicToggle}
+                hitSlop={8}
+              >
+                <MicIcon size={20} color={isListening ? '#FFFFFF' : '#0284C7'} />
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.sendBtn}
+                onPress={handleAiSubmit}
+                disabled={isSendingAi}
+              >
+                {isSendingAi ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.sendBtnText}>Send</Text>
+                )}
+              </TouchableOpacity>
+            </View>
           </View>
+
+          {/* Speech-to-Text Transcript & Mic Status Container */}
+          <View style={styles.transcriptBox}>
+            <Text style={styles.transcriptHeader}>{micStatus}</Text>
+            <Text style={styles.transcriptText}>
+              {transcript ? `"${transcript}"` : 'Speech-to-text transcript will appear here...'}
+            </Text>
+          </View>
+
+          {/* LLM Simulated Telemetry Reply */}
+          {aiResponse && (
+            <View style={styles.aiReplyBox}>
+              <Text style={styles.aiReplyLabel}>MILO Response (Simulated Sensor Context)</Text>
+              <Text style={styles.aiReplyText}>{aiResponse}</Text>
+            </View>
+          )}
         </View>
 
+        {/* Room / Waypoint Selector */}
         <TouchableOpacity
           style={styles.dropdown}
           onPress={() => setRoomModalOpen(true)}
-          activeOpacity={0.7}
+          activeOpacity={0.75}
         >
           <Text style={[styles.dropdownText, !selectedRoom && styles.placeholderText]}>
             {selectedRoom ?? 'Select Room / Waypoint'}
           </Text>
-          <Ionicons name="chevron-down" size={18} color="#666666" />
+          <ChevronDownIcon size={20} color="#475569" />
         </TouchableOpacity>
 
+        {/* Manual Drive Trigger */}
         <TouchableOpacity style={styles.manualButton} onPress={handleOpenManualDrive}>
           <Text style={styles.manualButtonText}>Manual Drive</Text>
         </TouchableOpacity>
-      </View>
+      </ScrollView>
 
-      <Modal visible={roomModalOpen} transparent animationType="fade">
-        <TouchableOpacity
-          style={styles.modalBackdrop}
-          activeOpacity={1}
-          onPress={() => setRoomModalOpen(false)}
-        >
+      {/* Waypoint Modal with X Close Button */}
+      <Modal
+        visible={roomModalOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setRoomModalOpen(false)}
+      >
+        <View style={styles.modalBackdrop}>
           <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>Select Room / Waypoint</Text>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Select Room / Waypoint</Text>
+              <TouchableOpacity
+                onPress={() => setRoomModalOpen(false)}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              >
+                <CloseIcon size={20} color="#475569" />
+              </TouchableOpacity>
+            </View>
             {ROOMS.map((room) => (
               <TouchableOpacity
                 key={room}
@@ -143,33 +330,61 @@ export const DashboardScreen: React.FC<Props> = ({ navigation }) => {
                   setSelectedRoom(room);
                   selectWaypoint(room);
                   setRoomModalOpen(false);
+                  showToast(`Navigating to ${room}`, 'info');
                 }}
               >
                 <Text style={styles.roomOptionText}>{room}</Text>
               </TouchableOpacity>
             ))}
           </View>
-        </TouchableOpacity>
+        </View>
       </Modal>
 
-      <Modal visible={pinModalOpen} transparent animationType="fade">
+      {/* Manual Drive Safety Lock Modal with X Close Button & Error Handling */}
+      <Modal
+        visible={pinModalOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={closePinModal}
+      >
         <View style={styles.modalBackdrop}>
           <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>Manual Drive Safety Lock</Text>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Manual Drive Safety Lock</Text>
+              <TouchableOpacity
+                onPress={closePinModal}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                accessibilityLabel="Close PIN dialog"
+              >
+                <CloseIcon size={20} color="#475569" />
+              </TouchableOpacity>
+            </View>
+
             <Text style={styles.modalSubtitle}>Enter your PIN to unlock manual controls.</Text>
+
+            {pinError && (
+              <View style={styles.inlineErrorBox}>
+                <AlertCircleIcon size={15} color="#DC2626" />
+                <Text style={styles.inlineErrorText}>{pinError}</Text>
+              </View>
+            )}
+
             <TextInput
-              style={styles.pinInput}
-              placeholder="PIN"
+              style={[styles.pinInput, pinError ? styles.pinInputError : null]}
+              placeholder="PIN (e.g. 2468)"
+              placeholderTextColor="#94A3B8"
               secureTextEntry
               keyboardType="number-pad"
               value={verifyPin}
-              onChangeText={setVerifyPin}
+              onChangeText={(val) => {
+                setVerifyPin(val);
+                if (pinError) setPinError(null);
+              }}
+              onSubmitEditing={handleConfirmPin}
             />
+
             <View style={styles.modalActions}>
-              <TouchableOpacity
-                style={styles.modalCancel}
-                onPress={() => setPinModalOpen(false)}
-              >
+              <TouchableOpacity style={styles.modalCancel} onPress={closePinModal}>
                 <Text style={styles.modalCancelText}>Cancel</Text>
               </TouchableOpacity>
               <TouchableOpacity style={styles.modalConfirm} onPress={handleConfirmPin}>
@@ -184,86 +399,171 @@ export const DashboardScreen: React.FC<Props> = ({ navigation }) => {
 };
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#FFFFFF' },
-  content: {
-    flex: 1,
-    paddingHorizontal: 24,
+  container: { flex: 1, backgroundColor: '#F1F5F9' },
+  scrollContent: {
+    paddingHorizontal: 20,
     paddingVertical: 16,
-    justifyContent: 'space-between',
+    gap: 14,
   },
   topBar: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   statusPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#F3F3F3',
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 20,
-    gap: 6,
+    gap: 7,
   },
-  statusDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: '#7A7A7A' },
-  statusText: { fontSize: 13, fontWeight: '500', color: '#1E1E1E' },
-  topRight: { flexDirection: 'row', alignItems: 'center', gap: 16 },
+  statusDot: { width: 8, height: 8, borderRadius: 4 },
+  statusText: { fontSize: 13, fontWeight: '600', color: '#0F172A' },
+  topRight: { flexDirection: 'row', alignItems: 'center', gap: 14 },
   batteryRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  batteryText: { fontSize: 14, fontWeight: '500', color: '#1E1E1E' },
-  label: { fontSize: 13, fontWeight: '600', color: '#1E1E1E', marginBottom: 8 },
-  commandBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
+  batteryText: { fontSize: 14, fontWeight: '700', color: '#0F172A' },
+  sectionCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    padding: 14,
     borderWidth: 1,
-    borderColor: '#DCDCDC',
-    borderRadius: 12,
-    paddingHorizontal: 14,
-    height: 50,
+    borderColor: '#E2E8F0',
+    gap: 10,
   },
-  commandBoxActive: { borderColor: '#1E1E1E', borderWidth: 1.5 },
-  commandInput: { flex: 1, fontSize: 14, color: '#1E1E1E', marginRight: 8 },
+  label: { fontSize: 13, fontWeight: '700', color: '#334155' },
+  commandBox: {
+    borderWidth: 1.5,
+    borderColor: '#CBD5E1',
+    borderRadius: 12,
+    backgroundColor: '#F8FAFC',
+    padding: 12,
+    minHeight: 84,
+    justifyContent: 'space-between',
+  },
+  commandBoxActive: { borderColor: '#DC2626', backgroundColor: '#FEF2F2' },
+  commandInput: {
+    fontSize: 16,
+    color: '#0F172A',
+    minHeight: 44,
+    marginBottom: 8,
+  },
+  commandActions: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    alignItems: 'center',
+    gap: 10,
+  },
+  micBtn: {
+    padding: 8,
+    borderRadius: 10,
+    backgroundColor: '#E0F2FE',
+  },
+  micBtnActive: {
+    backgroundColor: '#DC2626',
+  },
+  sendBtn: {
+    backgroundColor: '#0284C7',
+    paddingHorizontal: 16,
+    paddingVertical: 9,
+    borderRadius: 10,
+    minWidth: 68,
+    alignItems: 'center',
+  },
+  sendBtnText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
+  transcriptBox: {
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 10,
+    padding: 10,
+  },
+  transcriptHeader: { fontSize: 11, fontWeight: '700', color: '#0284C7', marginBottom: 3 },
+  transcriptText: { fontSize: 13, color: '#475569', fontStyle: 'italic' },
+  aiReplyBox: {
+    backgroundColor: '#F0F9FF',
+    borderWidth: 1,
+    borderColor: '#BAE6FD',
+    borderRadius: 10,
+    padding: 12,
+  },
+  aiReplyLabel: { fontSize: 11, fontWeight: '700', color: '#0369A1', marginBottom: 4 },
+  aiReplyText: { fontSize: 14, color: '#0F172A', lineHeight: 20 },
   dropdown: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    backgroundColor: '#FFFFFF',
     borderWidth: 1,
-    borderColor: '#DCDCDC',
+    borderColor: '#CBD5E1',
     borderRadius: 12,
     paddingHorizontal: 16,
-    height: 50,
+    height: 52,
   },
-  dropdownText: { fontSize: 14, color: '#1E1E1E' },
-  placeholderText: { color: '#555555' },
+  dropdownText: { fontSize: 15, fontWeight: '600', color: '#0F172A' },
+  placeholderText: { color: '#64748B', fontWeight: '500' },
   manualButton: {
-    backgroundColor: '#1E1E1E',
+    backgroundColor: '#0F172A',
     borderRadius: 12,
     paddingVertical: 16,
     alignItems: 'center',
   },
-  manualButtonText: { color: '#FFFFFF', fontSize: 16, fontWeight: '600' },
+  manualButtonText: { color: '#FFFFFF', fontSize: 16, fontWeight: '700' },
   modalBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.35)',
+    backgroundColor: 'rgba(15, 23, 42, 0.5)',
     justifyContent: 'center',
     paddingHorizontal: 24,
   },
-  modalCard: { backgroundColor: '#FFFFFF', borderRadius: 16, padding: 20 },
-  modalTitle: { fontSize: 17, fontWeight: '700', color: '#1E1E1E', marginBottom: 8 },
-  modalSubtitle: { fontSize: 13, color: '#666666', marginBottom: 14 },
-  roomOption: { paddingVertical: 13, borderBottomWidth: 1, borderBottomColor: '#F0F0F0' },
-  roomOptionText: { fontSize: 15, color: '#1E1E1E' },
-  pinInput: {
+  modalCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    padding: 20,
+    maxWidth: 420,
+    width: '100%',
+    alignSelf: 'center',
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 8,
+  },
+  modalTitle: { fontSize: 17, fontWeight: '700', color: '#0F172A' },
+  modalSubtitle: { fontSize: 13, color: '#64748B', marginBottom: 14 },
+  inlineErrorBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#FEF2F2',
     borderWidth: 1,
-    borderColor: '#DCDCDC',
+    borderColor: '#FECACA',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    marginBottom: 12,
+  },
+  inlineErrorText: { fontSize: 12, fontWeight: '600', color: '#B91C1C', flex: 1 },
+  roomOption: { paddingVertical: 13, borderBottomWidth: 1, borderBottomColor: '#F1F5F9' },
+  roomOptionText: { fontSize: 15, fontWeight: '500', color: '#0F172A' },
+  pinInput: {
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
     borderRadius: 10,
     padding: 12,
     fontSize: 16,
+    color: '#0F172A',
     marginBottom: 16,
   },
+  pinInputError: { borderColor: '#EF4444', backgroundColor: '#FEF2F2' },
   modalActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 12 },
   modalCancel: { paddingVertical: 10, paddingHorizontal: 16 },
-  modalCancelText: { color: '#666666', fontWeight: '600' },
+  modalCancelText: { color: '#64748B', fontWeight: '600' },
   modalConfirm: {
-    backgroundColor: '#1E1E1E',
+    backgroundColor: '#0284C7',
     paddingVertical: 10,
     paddingHorizontal: 18,
     borderRadius: 10,
   },
-  modalConfirmText: { color: '#FFFFFF', fontWeight: '600' },
+  modalConfirmText: { color: '#FFFFFF', fontWeight: '700' },
 });
