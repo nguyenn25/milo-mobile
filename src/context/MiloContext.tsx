@@ -1,5 +1,16 @@
-import React, { createContext, useContext, useState } from 'react';
+import React, { createContext, useContext, useState, useRef } from 'react';
 import { RobotState, SafetySettings } from '../types/milo';
+import { ToastBanner, ToastMessage } from '../components/ToastBanner';
+
+export const AUTHORIZED_USERS: Record<string, string> = {
+  'milo-test': '2468',
+  nam: '2468',
+};
+
+interface LoginResult {
+  ok: boolean;
+  error?: string;
+}
 
 interface MiloContextType {
   userId: string;
@@ -8,8 +19,10 @@ interface MiloContextType {
   robotState: RobotState;
   batteryPercent: number;
   safety: SafetySettings;
-  login: (id: string, userPin: string) => boolean;
+  login: (id: string, userPin: string) => LoginResult;
   logout: () => void;
+  verifyManualPin: (inputPin: string) => { ok: boolean; error?: string };
+  showToast: (text: string, type?: 'error' | 'info' | 'success') => void;
   updateSafety: (partial: Partial<SafetySettings>) => void;
   sendAiCommand: (text: string) => void;
   selectWaypoint: (room: string) => void;
@@ -26,26 +39,69 @@ export const MiloProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [robotState, setRobotState] = useState<RobotState>('Standby');
   const [batteryPercent] = useState(85);
+  const [toast, setToast] = useState<ToastMessage | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [safety, setSafety] = useState<SafetySettings>({
     requirePinForManualDrive: true,
-    maxDriveSpeed: 25,
+    maxDriveSpeed: 50,
     autoPauseOnSignalLoss: true,
   });
 
-  const login = (id: string, userPin: string) => {
-    if (!id.trim() || !userPin.trim()) return false;
-    setUserId(id.trim());
-    setPin(userPin.trim());
+  const showToast = (text: string, type: 'error' | 'info' | 'success' = 'error') => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setToast({ id: Date.now(), text, type });
+    toastTimerRef.current = setTimeout(() => {
+      setToast(null);
+    }, 4500);
+  };
+
+  const login = (id: string, userPin: string): LoginResult => {
+    const cleanId = id.trim();
+    const cleanPin = userPin.trim();
+
+    if (!cleanId || !cleanPin) {
+      const msg = 'User ID and PIN are required.';
+      showToast(msg, 'error');
+      return { ok: false, error: msg };
+    }
+
+    const expectedPin = AUTHORIZED_USERS[cleanId];
+    if (!expectedPin || expectedPin !== cleanPin) {
+      // Generic message: never reveal whether User ID or PIN was wrong
+      const msg = 'Invalid User ID or PIN.';
+      showToast(msg, 'error');
+      return { ok: false, error: msg };
+    }
+
+    setUserId(cleanId);
+    setPin(cleanPin);
     setIsAuthenticated(true);
     setRobotState('Standby');
-    return true;
+    showToast(`Connected as ${cleanId}`, 'success');
+    return { ok: true };
   };
 
   const logout = () => {
     setIsAuthenticated(false);
     setUserId('');
     setPin('');
+  };
+
+  const verifyManualPin = (inputPin: string): { ok: boolean; error?: string } => {
+    const clean = inputPin.trim();
+    if (!clean) {
+      const msg = 'Please enter your PIN to unlock manual controls.';
+      showToast(msg, 'error');
+      return { ok: false, error: msg };
+    }
+    const activePin = pin || AUTHORIZED_USERS['milo-test'];
+    if (clean !== activePin) {
+      const msg = 'Invalid PIN. Manual controls remain locked.';
+      showToast(msg, 'error');
+      return { ok: false, error: msg };
+    }
+    return { ok: true };
   };
 
   const updateSafety = (partial: Partial<SafetySettings>) => {
@@ -86,6 +142,8 @@ export const MiloProvider: React.FC<{ children: React.ReactNode }> = ({ children
         safety,
         login,
         logout,
+        verifyManualPin,
+        showToast,
         updateSafety,
         sendAiCommand,
         selectWaypoint,
@@ -94,6 +152,7 @@ export const MiloProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setRobotState,
       }}
     >
+      <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
       {children}
     </MiloContext.Provider>
   );
