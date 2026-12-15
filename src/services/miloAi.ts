@@ -53,7 +53,7 @@ export async function queryMiloLlm(
   userCommand: string,
   sensors: SimulatedSensors
 ): Promise<MiloAiReply> {
-  const apiKey = process.env.EXPO_PUBLIC_OPENAI_API_KEY?.trim();
+  const apiKey = process.env.EXPO_PUBLIC_GEMINI_API_KEY?.trim();
 
   if (!apiKey) {
     return {
@@ -61,7 +61,7 @@ export async function queryMiloLlm(
       reply: '',
       telemetryUsed: sensors,
       error:
-        'Missing EXPO_PUBLIC_OPENAI_API_KEY in .env. Add your key to .env and restart Expo to test live LLM replies.',
+        'Missing EXPO_PUBLIC_GEMINI_API_KEY in .env. Add your free Google AI Studio key to .env and restart Expo.',
     };
   }
 
@@ -72,27 +72,36 @@ export async function queryMiloLlm(
   ].join(' ');
 
   try {
-    const response = await fetch('https://api.openai.com/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model: 'gpt-4o-mini',
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userCommand },
-        ],
-        max_tokens: 180,
-        temperature: 0.4,
-      }),
-    });
+    const response = await fetch(
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
+        },
+        body: JSON.stringify({
+          systemInstruction: {
+            parts: [{ text: systemPrompt }],
+          },
+          contents: [
+            {
+              role: 'user',
+              parts: [{ text: userCommand }],
+            },
+          ],
+          generationConfig: {
+            maxOutputTokens: 180,
+            temperature: 0.4,
+          },
+        }),
+      }
+    );
 
     const data = await response.json();
 
     if (!response.ok) {
-      const apiErr = data?.error?.message || `OpenAI API error (${response.status})`;
+      const apiErr = data?.error?.message || `Gemini API error (${response.status})`;
       return {
         ok: false,
         reply: '',
@@ -102,7 +111,8 @@ export async function queryMiloLlm(
     }
 
     const messageText =
-      data?.choices?.[0]?.message?.content?.trim() || 'Command acknowledged by MILO.';
+      data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() ||
+      'Command acknowledged by MILO.';
 
     return {
       ok: true,
@@ -110,7 +120,7 @@ export async function queryMiloLlm(
       telemetryUsed: sensors,
     };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Network error contacting LLM service.';
+    const msg = err instanceof Error ? err.message : 'Network error contacting Gemini API.';
     return {
       ok: false,
       reply: '',
