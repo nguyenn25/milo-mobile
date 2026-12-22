@@ -7,12 +7,14 @@ import {
   Switch,
   StyleSheet,
   SafeAreaView,
+  Keyboard,
 } from 'react-native';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import Slider from '@react-native-community/slider';
 import { RootStackParamList } from '../types/milo';
 import { useMilo } from '../context/MiloContext';
 import { ArrowLeftIcon } from '../components/Icons';
+import { KeyboardScreen } from '../components/KeyboardScreen';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Settings'>;
 
@@ -29,106 +31,123 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
   };
 
   const handleSpeedInputChange = (val: string) => {
-    const digits = val.replace(/[^0-9]/g, '');
-    setSpeedText(digits);
-    const parsed = parseInt(digits, 10);
-    if (!Number.isNaN(parsed) && parsed >= 10 && parsed <= 100) {
+    if (val === '') {
+      setSpeedText('');
+      return;
+    }
+    // Reject non-digits
+    if (!/^\d+$/.test(val)) return;
+
+    const parsed = parseInt(val, 10);
+    // Reject keystrokes that exceed 100 instead of jumping to 100
+    if (parsed > 100) return;
+
+    setSpeedText(val);
+    if (parsed >= 10) {
       updateSafety({ maxDriveSpeed: parsed });
     }
   };
 
   const handleSpeedBlur = () => {
+    Keyboard.dismiss();
     const parsed = parseInt(speedText, 10);
-    if (Number.isNaN(parsed)) {
+    if (Number.isNaN(parsed) || parsed < 10) {
       setSpeedText(String(safety.maxDriveSpeed));
-      showToast('Enter a speed limit between 10 and 100.', 'error');
+      showToast('Enter a maximum speed between 10 and 100.', 'error');
       return;
     }
-    const clamped = Math.max(10, Math.min(100, parsed));
-    updateSafety({ maxDriveSpeed: clamped });
-    setSpeedText(String(clamped));
+    updateSafety({ maxDriveSpeed: parsed });
+    setSpeedText(String(parsed));
   };
 
   return (
     <SafeAreaView style={styles.container}>
-      <View style={styles.content}>
-        <View>
-          <TouchableOpacity style={styles.backRow} onPress={() => navigation.goBack()}>
-            <ArrowLeftIcon size={20} color="#0F172A" />
-            <Text style={styles.backText}>Back</Text>
-          </TouchableOpacity>
+      <KeyboardScreen>
+        <View style={styles.content}>
+          <View>
+            <TouchableOpacity style={styles.backRow} onPress={() => navigation.goBack()}>
+              <ArrowLeftIcon size={20} color="#0F172A" />
+              <Text style={styles.backText}>Back</Text>
+            </TouchableOpacity>
 
-          <Text style={styles.heading}>Settings</Text>
+            <Text style={styles.heading}>Settings</Text>
 
-          <Text style={styles.sectionTitle}>Connection & Security</Text>
-          <View style={styles.card}>
-            <View style={[styles.row, styles.rowBorder, styles.rowBetween]}>
-              <Text style={styles.rowText}>MILO Status</Text>
-              <Text style={styles.badgeConnected}>Connected</Text>
-            </View>
-            <View style={[styles.row, styles.rowBetween]}>
-              <Text style={styles.rowText}>Privacy</Text>
-              <Text style={styles.badgeMuted}>End-to-End Encrypted</Text>
-            </View>
-          </View>
-
-          <Text style={styles.sectionTitle}>Safety Preferences</Text>
-          <View style={styles.card}>
-            <View style={[styles.row, styles.rowBorder, styles.rowBetween]}>
-              <Text style={styles.rowText}>Require PIN for Manual Drive</Text>
-              <Switch
-                value={safety.requirePinForManualDrive}
-                onValueChange={(val) => updateSafety({ requirePinForManualDrive: val })}
-                trackColor={{ false: '#CBD5E1', true: '#0284C7' }}
-                thumbColor="#FFFFFF"
-              />
-            </View>
-
-            <View style={[styles.sliderBlock, styles.rowBorder]}>
-              <View style={styles.rowBetween}>
-                <Text style={styles.rowText}>Manual drive speed</Text>
-                <View style={styles.numberBox}>
-                  <TextInput
-                    style={styles.numberInput}
-                    value={speedText}
-                    onChangeText={handleSpeedInputChange}
-                    onBlur={handleSpeedBlur}
-                    onSubmitEditing={handleSpeedBlur}
-                    keyboardType="numeric"
-                    maxLength={3}
-                  />
-                  <Text style={styles.percentText}>%</Text>
-                </View>
+            <Text style={styles.sectionTitle}>Connection & Security</Text>
+            <View style={styles.card}>
+              <View style={[styles.row, styles.rowBorder, styles.rowBetween]}>
+                <Text style={styles.rowText}>MILO Status</Text>
+                <Text style={styles.badgeConnected}>Connected</Text>
               </View>
-              <Slider
-                style={{ width: '100%', height: 36 }}
-                minimumValue={10}
-                maximumValue={100}
-                step={5}
-                value={snapFive(safety.maxDriveSpeed)}
-                onValueChange={handleSliderChange}
-                minimumTrackTintColor="#0284C7"
-                maximumTrackTintColor="#CBD5E1"
-                thumbTintColor="#0F172A"
-              />
+              <View style={[styles.row, styles.rowBetween]}>
+                <Text style={styles.rowText}>Privacy</Text>
+                <Text style={styles.badgeMuted}>End-to-End Encrypted</Text>
+              </View>
             </View>
 
-            <View style={[styles.row, styles.rowBetween]}>
-              <Text style={styles.rowText}>Auto-Pause on signal loss</Text>
-              <Switch
-                value={safety.autoPauseOnSignalLoss}
-                onValueChange={(val) => updateSafety({ autoPauseOnSignalLoss: val })}
-                trackColor={{ false: '#CBD5E1', true: '#0284C7' }}
-                thumbColor="#FFFFFF"
-              />
+            <Text style={styles.sectionTitle}>Safety Preferences</Text>
+            <View style={styles.card}>
+              <View style={[styles.row, styles.rowBorder, styles.rowBetween]}>
+                <Text style={styles.rowText}>Require password for Manual Drive</Text>
+                <Switch
+                  value={safety.requirePinForManualDrive}
+                  onValueChange={(val) => updateSafety({ requirePinForManualDrive: val })}
+                  trackColor={{ false: '#CBD5E1', true: '#0284C7' }}
+                  thumbColor="#FFFFFF"
+                />
+              </View>
+
+              <View style={[styles.sliderBlock, styles.rowBorder]}>
+                <View style={styles.rowBetween}>
+                  <View>
+                    <Text style={styles.rowText}>Maximum speed</Text>
+                    <Text style={styles.helperSubtext}>
+                      Caps the 100% ceiling on Manual Drive
+                    </Text>
+                  </View>
+                  <View style={styles.numberBox}>
+                    <TextInput
+                      style={styles.numberInput}
+                      value={speedText}
+                      onChangeText={handleSpeedInputChange}
+                      onBlur={handleSpeedBlur}
+                      onSubmitEditing={handleSpeedBlur}
+                      returnKeyType="done"
+                      keyboardType="numeric"
+                      maxLength={3}
+                    />
+                    <Text style={styles.percentText}>%</Text>
+                  </View>
+                </View>
+                <Slider
+                  style={{ width: '100%', height: 36 }}
+                  minimumValue={10}
+                  maximumValue={100}
+                  step={5}
+                  value={snapFive(safety.maxDriveSpeed)}
+                  onValueChange={handleSliderChange}
+                  minimumTrackTintColor="#0284C7"
+                  maximumTrackTintColor="#CBD5E1"
+                  thumbTintColor="#0F172A"
+                />
+              </View>
+
+              <View style={[styles.row, styles.rowBetween]}>
+                <Text style={styles.rowText}>Auto-Pause on signal loss</Text>
+                <Switch
+                  value={safety.autoPauseOnSignalLoss}
+                  onValueChange={(val) => updateSafety({ autoPauseOnSignalLoss: val })}
+                  trackColor={{ false: '#CBD5E1', true: '#0284C7' }}
+                  thumbColor="#FFFFFF"
+                />
+              </View>
             </View>
           </View>
-        </View>
 
-        <TouchableOpacity style={styles.logoutButton} onPress={logout}>
-          <Text style={styles.logoutText}>Log Out</Text>
-        </TouchableOpacity>
-      </View>
+          <TouchableOpacity style={styles.logoutButton} onPress={logout}>
+            <Text style={styles.logoutText}>Log Out</Text>
+          </TouchableOpacity>
+        </View>
+      </KeyboardScreen>
     </SafeAreaView>
   );
 };
@@ -169,6 +188,7 @@ const styles = StyleSheet.create({
   rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   rowBorder: { borderBottomWidth: 1, borderBottomColor: '#F1F5F9' },
   rowText: { fontSize: 14, fontWeight: '500', color: '#0F172A' },
+  helperSubtext: { fontSize: 11, color: '#64748B', marginTop: 2 },
   badgeConnected: { fontSize: 13, fontWeight: '700', color: '#16A34A' },
   badgeMuted: { fontSize: 13, fontWeight: '600', color: '#0284C7' },
   sliderBlock: { paddingHorizontal: 16, paddingTop: 14, paddingBottom: 8 },

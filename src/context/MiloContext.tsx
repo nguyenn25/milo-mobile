@@ -3,9 +3,12 @@ import { RobotState, SafetySettings } from '../types/milo';
 import { ToastBanner, ToastMessage } from '../components/ToastBanner';
 
 export const AUTHORIZED_USERS: Record<string, string> = {
-  'milo-test': '2468',
-  nam: '2468',
+  'milo-test': 'Milo#2026',
+  nam: 'Milo#2026',
 };
+
+// At least 8 chars, 1 uppercase, 1 lowercase, 1 number, 1 symbol
+export const PASSWORD_REGEX = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z\d]).{8,}$/;
 
 interface LoginResult {
   ok: boolean;
@@ -17,17 +20,19 @@ interface MiloContextType {
   pin: string;
   isAuthenticated: boolean;
   robotState: RobotState;
+  isStopped: boolean;
   batteryPercent: number;
   safety: SafetySettings;
-  login: (id: string, userPin: string) => LoginResult;
+  login: (id: string, userPassword: string) => LoginResult;
   logout: () => void;
   verifyManualPin: (inputPin: string) => { ok: boolean; error?: string };
   showToast: (text: string, type?: 'error' | 'info' | 'success') => void;
   updateSafety: (partial: Partial<SafetySettings>) => void;
   sendAiCommand: (text: string) => void;
   selectWaypoint: (room: string) => void;
-  sendDriveVector: (x: number, y: number, speedPercent: number) => void;
+  sendDriveVector: (x: number, y: number, sliderPercent: number) => void;
   triggerSafetyStop: () => void;
+  restartRobot: () => void;
   setRobotState: (state: RobotState) => void;
 }
 
@@ -44,9 +49,11 @@ export const MiloProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const [safety, setSafety] = useState<SafetySettings>({
     requirePinForManualDrive: true,
-    maxDriveSpeed: 50,
+    maxDriveSpeed: 70,
     autoPauseOnSignalLoss: true,
   });
+
+  const isStopped = robotState === 'Safety Stopped';
 
   const showToast = (text: string, type: 'error' | 'info' | 'success' = 'error') => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -56,26 +63,31 @@ export const MiloProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }, 4500);
   };
 
-  const login = (id: string, userPin: string): LoginResult => {
+  const login = (id: string, userPassword: string): LoginResult => {
     const cleanId = id.trim();
-    const cleanPin = userPin.trim();
+    const cleanPassword = userPassword.trim();
 
-    if (!cleanId || !cleanPin) {
-      const msg = 'User ID and PIN are required.';
+    if (!cleanId || !cleanPassword) {
+      const msg = 'User ID and password are required.';
       showToast(msg, 'error');
       return { ok: false, error: msg };
     }
 
-    const expectedPin = AUTHORIZED_USERS[cleanId];
-    if (!expectedPin || expectedPin !== cleanPin) {
-      // Generic message: never reveal whether User ID or PIN was wrong
-      const msg = 'Invalid User ID or PIN.';
+    if (!PASSWORD_REGEX.test(cleanPassword)) {
+      const msg = 'Password must be 8+ characters with upper, lower, number, and symbol.';
+      showToast(msg, 'error');
+      return { ok: false, error: msg };
+    }
+
+    const expectedPassword = AUTHORIZED_USERS[cleanId];
+    if (!expectedPassword || expectedPassword !== cleanPassword) {
+      const msg = 'Invalid User ID or password.';
       showToast(msg, 'error');
       return { ok: false, error: msg };
     }
 
     setUserId(cleanId);
-    setPin(cleanPin);
+    setPin(cleanPassword);
     setIsAuthenticated(true);
     setRobotState('Standby');
     showToast(`Connected as ${cleanId}`, 'success');
@@ -91,13 +103,13 @@ export const MiloProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const verifyManualPin = (inputPin: string): { ok: boolean; error?: string } => {
     const clean = inputPin.trim();
     if (!clean) {
-      const msg = 'Please enter your PIN to unlock manual controls.';
+      const msg = 'Please enter your password to unlock manual controls.';
       showToast(msg, 'error');
       return { ok: false, error: msg };
     }
-    const activePin = pin || AUTHORIZED_USERS['milo-test'];
-    if (clean !== activePin) {
-      const msg = 'Invalid PIN. Manual controls remain locked.';
+    const activeSecret = pin || AUTHORIZED_USERS['milo-test'];
+    if (clean !== activeSecret) {
+      const msg = 'Invalid password. Manual controls remain locked.';
       showToast(msg, 'error');
       return { ok: false, error: msg };
     }
@@ -118,17 +130,31 @@ export const MiloProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setRobotState('Navigating');
   };
 
-  const sendDriveVector = (x: number, y: number, speedPercent: number) => {
+  const sendDriveVector = (x: number, y: number, sliderPercent: number) => {
+    if (robotState === 'Safety Stopped') {
+      console.warn('[WS -> ROS 2] Drive blocked: Safety Stop active');
+      return;
+    }
+    // Scale 0-100% slider against master maxDriveSpeed setting
+    const effectiveSpeed = Math.round((sliderPercent / 100) * safety.maxDriveSpeed);
     console.log('[WS -> ROS 2] Twist:', {
       type: 'cmd_vel',
-      linear_x: Number((y * (speedPercent / 100)).toFixed(2)),
-      angular_z: Number((-x * (speedPercent / 100)).toFixed(2)),
+      effective_speed: effectiveSpeed,
+      max_speed: safety.maxDriveSpeed,
+      linear_x: Number((y * (effectiveSpeed / 100)).toFixed(2)),
+      angular_z: Number((-x * (effectiveSpeed / 100)).toFixed(2)),
     });
   };
 
   const triggerSafetyStop = () => {
     console.warn('[WS -> ROS 2] IMMEDIATE SAFETY STOP');
     setRobotState('Safety Stopped');
+  };
+
+  const restartRobot = () => {
+    console.log('[WS -> ROS 2] RESTART FROM SAFETY STOP');
+    setRobotState('Standby');
+    showToast('MILO restarted and returned to Standby.', 'success');
   };
 
   return (
@@ -138,6 +164,7 @@ export const MiloProvider: React.FC<{ children: React.ReactNode }> = ({ children
         pin,
         isAuthenticated,
         robotState,
+        isStopped,
         batteryPercent,
         safety,
         login,
@@ -149,6 +176,7 @@ export const MiloProvider: React.FC<{ children: React.ReactNode }> = ({ children
         selectWaypoint,
         sendDriveVector,
         triggerSafetyStop,
+        restartRobot,
         setRobotState,
       }}
     >

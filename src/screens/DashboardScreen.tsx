@@ -10,11 +10,14 @@ import {
   ScrollView,
   ActivityIndicator,
   Platform,
+  Keyboard,
 } from 'react-native';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../types/milo';
 import { useMilo } from '../context/MiloContext';
 import { LiveCameraCard } from '../components/LiveCameraCard';
+import { SafetyStopButton } from '../components/SafetyStopButton';
+import { KeyboardScreen } from '../components/KeyboardScreen';
 import {
   BatteryIcon,
   SettingsIcon,
@@ -32,12 +35,15 @@ const ROOMS = ['Living Room', 'Kitchen', 'Bedroom', 'Charging Dock'];
 export const DashboardScreen: React.FC<Props> = ({ navigation }) => {
   const {
     robotState,
+    isStopped,
     batteryPercent,
     safety,
     verifyManualPin,
     showToast,
     sendAiCommand,
     selectWaypoint,
+    triggerSafetyStop,
+    restartRobot,
     setRobotState,
   } = useMilo();
 
@@ -46,7 +52,7 @@ export const DashboardScreen: React.FC<Props> = ({ navigation }) => {
   const [aiResponse, setAiResponse] = useState<string | null>(null);
 
   const [isListening, setIsListening] = useState(false);
-  const [micStatus, setMicStatus] = useState<string>('Mic ready — tap icon to test & dictate');
+  const [micStatus, setMicStatus] = useState<string>('Mic ready: tap icon to test & dictate');
   const [transcript, setTranscript] = useState<string>('');
   const recognitionRef = useRef<any>(null);
 
@@ -56,8 +62,10 @@ export const DashboardScreen: React.FC<Props> = ({ navigation }) => {
   const [pinModalOpen, setPinModalOpen] = useState(false);
   const [verifyPin, setVerifyPin] = useState('');
   const [pinError, setPinError] = useState<string | null>(null);
+  const [showEmergencyModal, setShowEmergencyModal] = useState(false);
 
   const handleAiSubmit = async () => {
+    Keyboard.dismiss();
     const cleanCmd = command.trim();
     if (!cleanCmd) {
       showToast('Enter a command for MILO first.', 'error');
@@ -103,7 +111,6 @@ export const DashboardScreen: React.FC<Props> = ({ navigation }) => {
       return;
     }
 
-    // 1. Hardware microphone check via MediaDevices API
     if (
       Platform.OS === 'web' &&
       typeof navigator !== 'undefined' &&
@@ -128,7 +135,6 @@ export const DashboardScreen: React.FC<Props> = ({ navigation }) => {
 
     setIsListening(true);
 
-    // 2. Web Speech API live speech-to-text when supported
     if (Platform.OS === 'web' && typeof window !== 'undefined') {
       const SpeechRecognition =
         (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
@@ -166,7 +172,6 @@ export const DashboardScreen: React.FC<Props> = ({ navigation }) => {
       }
     }
 
-    // Fallback when browser exposes getUserMedia but lacks SpeechRecognition
     setMicStatus('Mic verified (SpeechRecognition API unsupported in this browser)');
     showToast('Microphone hardware verified, but browser speech-to-text is unavailable.', 'info');
     setIsListening(false);
@@ -184,15 +189,17 @@ export const DashboardScreen: React.FC<Props> = ({ navigation }) => {
   };
 
   const closePinModal = () => {
+    Keyboard.dismiss();
     setPinModalOpen(false);
     setVerifyPin('');
     setPinError(null);
   };
 
   const handleConfirmPin = () => {
+    Keyboard.dismiss();
     const check = verifyManualPin(verifyPin);
     if (!check.ok) {
-      setPinError(check.error ?? 'Invalid PIN.');
+      setPinError(check.error ?? 'Invalid password.');
       return;
     }
     closePinModal();
@@ -200,111 +207,123 @@ export const DashboardScreen: React.FC<Props> = ({ navigation }) => {
     navigation.navigate('ManualDrive');
   };
 
+  const handleSafetyStop = () => {
+    triggerSafetyStop();
+    setShowEmergencyModal(true);
+  };
+
   return (
     <SafeAreaView style={styles.container}>
-      <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
-        {/* Top Bar */}
-        <View style={styles.topBar}>
-          <View style={styles.statusPill}>
-            <View
-              style={[
-                styles.statusDot,
-                robotState === 'Safety Stopped'
-                  ? { backgroundColor: '#DC2626' }
-                  : robotState === 'Navigating'
-                  ? { backgroundColor: '#0284C7' }
-                  : { backgroundColor: '#16A34A' },
-              ]}
-            />
-            <Text style={styles.statusText}>{robotState}</Text>
-          </View>
-
-          <View style={styles.topRight}>
-            <View style={styles.batteryRow}>
-              <BatteryIcon size={22} color="#16A34A" percent={batteryPercent} />
-              <Text style={styles.batteryText}>{batteryPercent}%</Text>
+      <KeyboardScreen>
+        <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
+          {/* Top Bar */}
+          <View style={styles.topBar}>
+            <View style={styles.statusPill}>
+              <View
+                style={[
+                  styles.statusDot,
+                  robotState === 'Safety Stopped'
+                    ? { backgroundColor: '#DC2626' }
+                    : robotState === 'Navigating'
+                    ? { backgroundColor: '#0284C7' }
+                    : { backgroundColor: '#16A34A' },
+                ]}
+              />
+              <Text style={styles.statusText}>{robotState}</Text>
             </View>
-            <TouchableOpacity onPress={() => navigation.navigate('Settings')} hitSlop={10}>
-              <SettingsIcon size={22} color="#0F172A" />
-            </TouchableOpacity>
-          </View>
-        </View>
 
-        <LiveCameraCard height={190} />
-
-        {/* Enlarged AI Command Box */}
-        <View style={styles.sectionCard}>
-          <Text style={styles.label}>AI Command</Text>
-          <View style={[styles.commandBox, isListening && styles.commandBoxActive]}>
-            <TextInput
-              style={styles.commandInput}
-              placeholder={isListening ? 'Listening...' : 'What would you like MILO to do?'}
-              placeholderTextColor="#94A3B8"
-              value={command}
-              onChangeText={setCommand}
-              multiline
-              numberOfLines={2}
-              textAlignVertical="top"
-            />
-            <View style={styles.commandActions}>
-              <TouchableOpacity
-                style={[styles.micBtn, isListening && styles.micBtnActive]}
-                onPress={handleMicToggle}
-                hitSlop={8}
-              >
-                <MicIcon size={20} color={isListening ? '#FFFFFF' : '#0284C7'} />
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                style={styles.sendBtn}
-                onPress={handleAiSubmit}
-                disabled={isSendingAi}
-              >
-                {isSendingAi ? (
-                  <ActivityIndicator size="small" color="#FFFFFF" />
-                ) : (
-                  <Text style={styles.sendBtnText}>Send</Text>
-                )}
+            <View style={styles.topRight}>
+              <View style={styles.batteryRow}>
+                <BatteryIcon size={22} color="#16A34A" percent={batteryPercent} />
+                <Text style={styles.batteryText}>{batteryPercent}%</Text>
+              </View>
+              <TouchableOpacity onPress={() => navigation.navigate('Settings')} hitSlop={10}>
+                <SettingsIcon size={22} color="#0F172A" />
               </TouchableOpacity>
             </View>
           </View>
 
-          {/* Speech-to-Text Transcript & Mic Status Container */}
-          <View style={styles.transcriptBox}>
-            <Text style={styles.transcriptHeader}>{micStatus}</Text>
-            <Text style={styles.transcriptText}>
-              {transcript ? `"${transcript}"` : 'Speech-to-text transcript will appear here...'}
+          <LiveCameraCard height={190} />
+
+          {/* Enlarged AI Command Box */}
+          <View style={styles.sectionCard}>
+            <Text style={styles.label}>AI Command</Text>
+            <View style={[styles.commandBox, isListening && styles.commandBoxActive]}>
+              <TextInput
+                style={styles.commandInput}
+                placeholder={isListening ? 'Listening...' : 'What would you like MILO to do?'}
+                placeholderTextColor="#94A3B8"
+                value={command}
+                onChangeText={setCommand}
+                multiline
+                numberOfLines={2}
+                textAlignVertical="top"
+              />
+              <View style={styles.commandActions}>
+                <TouchableOpacity
+                  style={[styles.micBtn, isListening && styles.micBtnActive]}
+                  onPress={handleMicToggle}
+                  hitSlop={8}
+                >
+                  <MicIcon size={20} color={isListening ? '#FFFFFF' : '#0284C7'} />
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={styles.sendBtn}
+                  onPress={handleAiSubmit}
+                  disabled={isSendingAi}
+                >
+                  {isSendingAi ? (
+                    <ActivityIndicator size="small" color="#FFFFFF" />
+                  ) : (
+                    <Text style={styles.sendBtnText}>Send</Text>
+                  )}
+                </TouchableOpacity>
+              </View>
+            </View>
+
+            <View style={styles.transcriptBox}>
+              <Text style={styles.transcriptHeader}>{micStatus}</Text>
+              <Text style={styles.transcriptText}>
+                {transcript ? `"${transcript}"` : 'Speech-to-text transcript will appear here...'}
+              </Text>
+            </View>
+
+            {aiResponse && (
+              <View style={styles.aiReplyBox}>
+                <Text style={styles.aiReplyLabel}>MILO Response (Simulated Sensor Context)</Text>
+                <Text style={styles.aiReplyText}>{aiResponse}</Text>
+              </View>
+            )}
+          </View>
+
+          {/* Room / Waypoint Selector */}
+          <TouchableOpacity
+            style={styles.dropdown}
+            onPress={() => setRoomModalOpen(true)}
+            activeOpacity={0.75}
+          >
+            <Text style={[styles.dropdownText, !selectedRoom && styles.placeholderText]}>
+              {selectedRoom ?? 'Select Room / Waypoint'}
             </Text>
-          </View>
+            <ChevronDownIcon size={20} color="#475569" />
+          </TouchableOpacity>
 
-          {/* LLM Simulated Telemetry Reply */}
-          {aiResponse && (
-            <View style={styles.aiReplyBox}>
-              <Text style={styles.aiReplyLabel}>MILO Response (Simulated Sensor Context)</Text>
-              <Text style={styles.aiReplyText}>{aiResponse}</Text>
-            </View>
-          )}
-        </View>
+          {/* Dashboard Safety Stop / Restart */}
+          <SafetyStopButton
+            isStopped={isStopped}
+            onStop={handleSafetyStop}
+            onRestart={restartRobot}
+          />
 
-        {/* Room / Waypoint Selector */}
-        <TouchableOpacity
-          style={styles.dropdown}
-          onPress={() => setRoomModalOpen(true)}
-          activeOpacity={0.75}
-        >
-          <Text style={[styles.dropdownText, !selectedRoom && styles.placeholderText]}>
-            {selectedRoom ?? 'Select Room / Waypoint'}
-          </Text>
-          <ChevronDownIcon size={20} color="#475569" />
-        </TouchableOpacity>
+          {/* Manual Drive Trigger */}
+          <TouchableOpacity style={styles.manualButton} onPress={handleOpenManualDrive}>
+            <Text style={styles.manualButtonText}>Manual Drive</Text>
+          </TouchableOpacity>
+        </ScrollView>
+      </KeyboardScreen>
 
-        {/* Manual Drive Trigger */}
-        <TouchableOpacity style={styles.manualButton} onPress={handleOpenManualDrive}>
-          <Text style={styles.manualButtonText}>Manual Drive</Text>
-        </TouchableOpacity>
-      </ScrollView>
-
-      {/* Waypoint Modal with X Close Button */}
+      {/* Waypoint Modal */}
       <Modal
         visible={roomModalOpen}
         transparent
@@ -340,7 +359,7 @@ export const DashboardScreen: React.FC<Props> = ({ navigation }) => {
         </View>
       </Modal>
 
-      {/* Manual Drive Safety Lock Modal with X Close Button & Error Handling */}
+      {/* Manual Drive Safety Lock Modal */}
       <Modal
         visible={pinModalOpen}
         transparent
@@ -354,13 +373,13 @@ export const DashboardScreen: React.FC<Props> = ({ navigation }) => {
               <TouchableOpacity
                 onPress={closePinModal}
                 hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                accessibilityLabel="Close PIN dialog"
+                accessibilityLabel="Close password dialog"
               >
                 <CloseIcon size={20} color="#475569" />
               </TouchableOpacity>
             </View>
 
-            <Text style={styles.modalSubtitle}>Enter your PIN to unlock manual controls.</Text>
+            <Text style={styles.modalSubtitle}>Enter your password to unlock manual controls.</Text>
 
             {pinError && (
               <View style={styles.inlineErrorBox}>
@@ -371,10 +390,11 @@ export const DashboardScreen: React.FC<Props> = ({ navigation }) => {
 
             <TextInput
               style={[styles.pinInput, pinError ? styles.pinInputError : null]}
-              placeholder="PIN (e.g. 2468)"
+              placeholder="Password (e.g. Milo#2026)"
               placeholderTextColor="#94A3B8"
               secureTextEntry
-              keyboardType="number-pad"
+              autoCapitalize="none"
+              returnKeyType="done"
               value={verifyPin}
               onChangeText={(val) => {
                 setVerifyPin(val);
@@ -391,6 +411,45 @@ export const DashboardScreen: React.FC<Props> = ({ navigation }) => {
                 <Text style={styles.modalConfirmText}>Unlock</Text>
               </TouchableOpacity>
             </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Emergency Stop Confirmation Dialog */}
+      <Modal
+        visible={showEmergencyModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowEmergencyModal(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <AlertCircleIcon size={22} color="#DC2626" />
+                <Text style={[styles.modalTitle, { color: '#991B1B' }]}>
+                  Emergency Stop Activated
+                </Text>
+              </View>
+              <TouchableOpacity
+                onPress={() => setShowEmergencyModal(false)}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              >
+                <CloseIcon size={20} color="#475569" />
+              </TouchableOpacity>
+            </View>
+
+            <Text style={styles.modalSubtitle}>
+              MILO has performed an immediate emergency stop. Tap Restart MILO when it is safe to
+              resume.
+            </Text>
+
+            <TouchableOpacity
+              style={[styles.modalConfirm, { backgroundColor: '#DC2626', alignItems: 'center' }]}
+              onPress={() => setShowEmergencyModal(false)}
+            >
+              <Text style={styles.modalConfirmText}>Acknowledge</Text>
+            </TouchableOpacity>
           </View>
         </View>
       </Modal>

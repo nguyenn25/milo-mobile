@@ -24,6 +24,9 @@
     },
     "experiments": {
       "baseUrl": "/milo-mobile"
-    }
+    },
+    "plugins": [
+      "expo-status-bar"
+    ]
   }
 }
