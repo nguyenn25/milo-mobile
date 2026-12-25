@@ -1,333 +1,292 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
-  View,
+  Keyboard,
+  StyleSheet,
   Text,
   TextInput,
   TouchableOpacity,
-  StyleSheet,
-  SafeAreaView,
-  Modal,
-  Keyboard,
+  View,
 } from 'react-native';
-import { NativeStackScreenProps } from '@react-navigation/native-stack';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import Slider from '@react-native-community/slider';
-import { RootStackParamList } from '../types/milo';
+import { useNavigation } from '@react-navigation/native';
 import { useMilo } from '../context/MiloContext';
-import { LiveCameraCard } from '../components/LiveCameraCard';
-import { VirtualJoystick } from '../components/VirtualJoystick';
-import { SafetyStopButton } from '../components/SafetyStopButton';
 import { KeyboardScreen } from '../components/KeyboardScreen';
-import { ArrowLeftIcon, AlertCircleIcon, CloseIcon } from '../components/Icons';
+import { VirtualJoystick } from '../components/VirtualJoystick';
+import { ArrowLeftIcon } from '../components/Icons';
 
-type Props = NativeStackScreenProps<RootStackParamList, 'ManualDrive'>;
-
-const clampAndSnapSpeed = (val: number): number => {
-  const clamped = Math.max(5, Math.min(100, val));
-  return Math.round(clamped / 5) * 5;
-};
-
-export const ManualDriveScreen: React.FC<Props> = ({ navigation }) => {
+export const ManualDriveScreen: React.FC = () => {
+  const navigation = useNavigation<any>();
   const {
     safety,
     isStopped,
     sendDriveVector,
     triggerSafetyStop,
     restartRobot,
-    setRobotState,
     showToast,
   } = useMilo();
 
-  const [speedPercent, setSpeedPercent] = useState<number>(50);
-  const [speedInput, setSpeedInput] = useState<string>('50');
-  const [showEmergencyModal, setShowEmergencyModal] = useState<boolean>(false);
+  const [speedPercent, setSpeedPercent] = useState(50);
+  const [speedInput, setSpeedInput] = useState('50');
+  const [isEditingSpeed, setIsEditingSpeed] = useState(false);
 
-  const effectiveSpeed = Math.round((speedPercent / 100) * safety.maxDriveSpeed);
-
-  const handleSliderChange = (raw: number) => {
-    const snapped = clampAndSnapSpeed(raw);
-    setSpeedPercent(snapped);
-    setSpeedInput(String(snapped));
-  };
-
-  const handleSpeedTextChange = (text: string) => {
-    if (text === '') {
-      setSpeedInput('');
-      return;
-    }
-    if (!/^\d+$/.test(text)) return;
-
-    const parsed = parseInt(text, 10);
-    // Reject keystrokes over 100 instead of silently jumping to 100
-    if (parsed > 100) return;
-
-    setSpeedInput(text);
-    if (parsed >= 5) {
-      setSpeedPercent(parsed);
-    }
-  };
-
-  const handleSpeedInputBlur = () => {
-    Keyboard.dismiss();
-    const parsed = parseInt(speedInput, 10);
-    if (Number.isNaN(parsed) || parsed < 5) {
+  // Sync input from slider only when not actively typing
+  useEffect(() => {
+    if (!isEditingSpeed) {
       setSpeedInput(String(speedPercent));
-      showToast('Enter a valid speed between 5 and 100.', 'error');
+    }
+  }, [speedPercent, isEditingSpeed]);
+
+  const handleSpeedInputChange = (raw: string) => {
+    const digitsOnly = raw.replace(/[^0-9]/g, '');
+
+    // Block typing values above 100
+    if (digitsOnly !== '' && Number(digitsOnly) > 100) {
       return;
     }
+
+    // Update local state only while typing
+    setSpeedInput(digitsOnly);
+  };
+
+  const commitSpeedInput = () => {
+    setIsEditingSpeed(false);
+
+    if (speedInput.trim() === '') {
+      setSpeedInput(String(speedPercent));
+      showToast('Enter a speed percentage between 0 and 100.', 'error');
+      return;
+    }
+
+    const parsed = Number(speedInput);
+    if (Number.isNaN(parsed) || parsed < 0 || parsed > 100) {
+      setSpeedInput(String(speedPercent));
+      showToast('Enter a speed percentage between 0 and 100.', 'error');
+      return;
+    }
+
+    // Commit once on Done or blur
     setSpeedPercent(parsed);
     setSpeedInput(String(parsed));
   };
 
-  const handleEndDrive = () => {
-    sendDriveVector(0, 0, 0);
-    if (!isStopped) {
-      setRobotState('Standby');
-    }
-    navigation.goBack();
-  };
-
-  const handleSafetyStop = () => {
-    sendDriveVector(0, 0, 0);
-    triggerSafetyStop();
-    setShowEmergencyModal(true);
-  };
-
-  const handleRestart = () => {
-    restartRobot();
-    setRobotState('Manual Drive');
-  };
+  const effectiveSpeed = Math.round((speedPercent / 100) * safety.maxDriveSpeed);
+  const halfMax = Math.round(safety.maxDriveSpeed / 2);
 
   return (
-    <SafeAreaView style={styles.container}>
-      <KeyboardScreen>
-        <View style={styles.content}>
-          <TouchableOpacity style={styles.backRow} onPress={handleEndDrive}>
+    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right', 'bottom']}>
+      <KeyboardScreen contentContainerStyle={styles.container}>
+        <View style={styles.topSection}>
+          <TouchableOpacity
+            style={styles.backButton}
+            onPress={() => navigation.goBack()}
+            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+          >
             <ArrowLeftIcon size={20} color="#0F172A" />
             <Text style={styles.backText}>Back</Text>
           </TouchableOpacity>
 
-          <View style={[styles.banner, isStopped && styles.stoppedBanner]}>
-            <Text style={[styles.bannerText, isStopped && styles.stoppedBannerText]}>
-              {isStopped
-                ? 'Safety Stop Active: tap Restart MILO to resume driving'
-                : 'Manual Drive Active: drive carefully'}
-            </Text>
-          </View>
+          <Text style={styles.title}>Manual Drive</Text>
 
-          <LiveCameraCard height={165} />
-
-          <View style={styles.speedCard}>
+          <View style={styles.card}>
             <View style={styles.speedHeader}>
-              <View>
-                <Text style={styles.controlLabel}>Manual drive speed</Text>
-                <Text style={styles.effectiveText}>
-                  Output: {effectiveSpeed} / {safety.maxDriveSpeed} max
+              <View style={styles.speedLabelWrap}>
+                <Text style={styles.rowTitle}>Manual drive speed</Text>
+                <Text style={styles.speedSubtitle}>
+                  Effective output: {effectiveSpeed} (max {safety.maxDriveSpeed})
                 </Text>
               </View>
+
               <View style={styles.speedInputWrap}>
                 <TextInput
-                  style={styles.speedInput}
                   value={speedInput}
-                  onChangeText={handleSpeedTextChange}
-                  onBlur={handleSpeedInputBlur}
-                  onSubmitEditing={handleSpeedInputBlur}
+                  onChangeText={handleSpeedInputChange}
+                  onFocus={() => setIsEditingSpeed(true)}
+                  onBlur={commitSpeedInput}
+                  onSubmitEditing={() => {
+                    commitSpeedInput();
+                    Keyboard.dismiss();
+                  }}
+                  keyboardType="number-pad"
                   returnKeyType="done"
-                  keyboardType="numeric"
                   maxLength={3}
-                  accessibilityLabel="Manual drive speed percentage"
+                  style={styles.speedInput}
                 />
-                <Text style={styles.percentSuffix}>%</Text>
+                <Text style={styles.percentSign}>%</Text>
               </View>
             </View>
 
             <Slider
-              style={styles.horizontalSlider}
-              minimumValue={5}
+              style={styles.slider}
+              minimumValue={0}
               maximumValue={100}
               step={5}
-              value={clampAndSnapSpeed(speedPercent)}
-              onValueChange={handleSliderChange}
+              value={speedPercent}
+              onSlidingComplete={(value) => {
+                const rounded = Math.round(value);
+                setSpeedPercent(rounded);
+                setSpeedInput(String(rounded));
+              }}
               minimumTrackTintColor="#0284C7"
               maximumTrackTintColor="#CBD5E1"
               thumbTintColor="#0F172A"
             />
-            <View style={styles.sliderTicks}>
-              <Text style={styles.tickText}>5%</Text>
-              <Text style={styles.tickText}>50% ({Math.round(safety.maxDriveSpeed * 0.5)})</Text>
+
+            <View style={styles.tickRow}>
+              <Text style={styles.tickText}>0% (0)</Text>
+              <Text style={styles.tickText}>50% ({halfMax})</Text>
               <Text style={styles.tickText}>100% ({safety.maxDriveSpeed})</Text>
             </View>
           </View>
 
-          <View style={[styles.steerSection, isStopped && styles.disabledOverlay]}>
-            <Text style={styles.controlLabel}>Steering Controller</Text>
+          <View style={[styles.card, styles.joystickCard]}>
+            <Text style={styles.controllerTitle}>Steering Controller</Text>
             <VirtualJoystick
-              onMove={(x, y) => {
-                if (!isStopped) sendDriveVector(x, y, speedPercent);
-              }}
-              onRelease={() => sendDriveVector(0, 0, 0)}
+              disabled={isStopped}
+              onMove={(x, y) => sendDriveVector(x, y, speedPercent)}
             />
-          </View>
-
-          <View style={styles.bottomActions}>
-            <SafetyStopButton
-              isStopped={isStopped}
-              onStop={handleSafetyStop}
-              onRestart={handleRestart}
-            />
-
-            <TouchableOpacity style={styles.endDriveButton} onPress={handleEndDrive}>
-              <Text style={styles.endDriveText}>End Manual Drive</Text>
-            </TouchableOpacity>
           </View>
         </View>
+
+        <TouchableOpacity
+          style={[styles.safetyButton, isStopped ? styles.restartButton : styles.stopButton]}
+          onPress={isStopped ? restartRobot : triggerSafetyStop}
+        >
+          <Text style={styles.safetyButtonText}>
+            {isStopped ? 'Restart MILO' : 'Safety Stop'}
+          </Text>
+        </TouchableOpacity>
       </KeyboardScreen>
-
-      <Modal
-        visible={showEmergencyModal}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setShowEmergencyModal(false)}
-      >
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalCard}>
-            <View style={styles.modalHeader}>
-              <View style={styles.modalTitleRow}>
-                <AlertCircleIcon size={22} color="#DC2626" />
-                <Text style={styles.modalTitle}>Emergency Stop Activated</Text>
-              </View>
-              <TouchableOpacity
-                onPress={() => setShowEmergencyModal(false)}
-                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-              >
-                <CloseIcon size={20} color="#475569" />
-              </TouchableOpacity>
-            </View>
-
-            <Text style={styles.modalBody}>
-              MILO has performed an immediate emergency stop. All drive motors are halted and the
-              robot is now in Safety Stopped state. Tap Restart MILO when it is safe to resume.
-            </Text>
-
-            <TouchableOpacity
-              style={styles.modalAcknowledgeBtn}
-              onPress={() => setShowEmergencyModal(false)}
-            >
-              <Text style={styles.modalAcknowledgeText}>Acknowledge</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-      </Modal>
     </SafeAreaView>
   );
 };
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#F1F5F9' },
-  content: {
+  safeArea: {
     flex: 1,
-    paddingHorizontal: 20,
-    paddingVertical: 12,
+    backgroundColor: '#F1F5F9',
+  },
+  container: {
+    flexGrow: 1,
     justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    paddingBottom: 24,
   },
-  backRow: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start' },
-  backText: { fontSize: 15, fontWeight: '600', color: '#0F172A' },
-  banner: {
-    backgroundColor: '#E0F2FE',
-    borderWidth: 1,
-    borderColor: '#BAE6FD',
-    borderRadius: 10,
-    paddingVertical: 10,
-    paddingHorizontal: 14,
+  topSection: {
+    gap: 12,
   },
-  stoppedBanner: {
-    backgroundColor: '#FEF2F2',
-    borderColor: '#FECACA',
+  backButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 6,
+    paddingVertical: 4,
   },
-  bannerText: { fontSize: 13, fontWeight: '600', color: '#0369A1' },
-  stoppedBannerText: { color: '#991B1B' },
-  speedCard: {
+  backText: {
+    fontSize: 15,
+    fontWeight: '600',
+    color: '#0F172A',
+  },
+  title: {
+    fontSize: 28,
+    fontWeight: '800',
+    color: '#0F172A',
+    marginBottom: 4,
+  },
+  card: {
     backgroundColor: '#FFFFFF',
-    borderRadius: 14,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
+    borderRadius: 16,
+    padding: 16,
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.04,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 2,
   },
   speedHeader: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 8,
+    justifyContent: 'space-between',
+    gap: 12,
   },
-  controlLabel: { fontSize: 14, fontWeight: '700', color: '#0F172A' },
-  effectiveText: { fontSize: 11, color: '#64748B', fontWeight: '500', marginTop: 2 },
+  speedLabelWrap: {
+    flex: 1,
+  },
+  rowTitle: {
+    fontSize: 15,
+    fontWeight: '600',
+    color: '#0F172A',
+  },
+  speedSubtitle: {
+    fontSize: 12,
+    color: '#64748B',
+    marginTop: 2,
+  },
   speedInputWrap: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#F8FAFC',
     borderWidth: 1,
     borderColor: '#CBD5E1',
-    borderRadius: 8,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
+    borderRadius: 10,
+    backgroundColor: '#F8FAFC',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    gap: 4,
   },
   speedInput: {
-    width: 38,
-    fontSize: 14,
+    minWidth: 38,
+    textAlign: 'right',
+    fontSize: 15,
     fontWeight: '700',
     color: '#0F172A',
-    textAlign: 'right',
     padding: 0,
   },
-  percentSuffix: { fontSize: 13, fontWeight: '600', color: '#64748B', marginLeft: 2 },
-  horizontalSlider: { width: '100%', height: 36 },
-  sliderTicks: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    paddingHorizontal: 4,
+  percentSign: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#64748B',
   },
-  tickText: { fontSize: 11, color: '#64748B', fontWeight: '500' },
-  steerSection: { alignItems: 'center', gap: 10 },
-  disabledOverlay: { opacity: 0.45 },
-  bottomActions: { gap: 10 },
-  endDriveButton: {
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: '#CBD5E1',
-    borderRadius: 12,
-    paddingVertical: 14,
-    alignItems: 'center',
-  },
-  endDriveText: { color: '#0F172A', fontSize: 15, fontWeight: '600' },
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.55)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 20,
-  },
-  modalCard: {
+  slider: {
     width: '100%',
-    maxWidth: 400,
-    backgroundColor: '#FFFFFF',
-    borderRadius: 16,
-    padding: 22,
-    borderWidth: 1,
-    borderColor: '#FECACA',
+    height: 36,
+    marginTop: 8,
   },
-  modalHeader: {
+  tickRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 12,
+    marginTop: 2,
   },
-  modalTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  modalTitle: { fontSize: 17, fontWeight: '700', color: '#991B1B' },
-  modalBody: { fontSize: 14, color: '#334155', lineHeight: 20, marginBottom: 18 },
-  modalAcknowledgeBtn: {
+  tickText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#64748B',
+  },
+  joystickCard: {
+    alignItems: 'center',
+    paddingVertical: 22,
+    gap: 14,
+  },
+  controllerTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: '#0F172A',
+  },
+  safetyButton: {
+    marginTop: 20,
+    borderRadius: 14,
+    paddingVertical: 15,
+    alignItems: 'center',
+  },
+  stopButton: {
     backgroundColor: '#DC2626',
-    borderRadius: 10,
-    paddingVertical: 12,
-    alignItems: 'center',
   },
-  modalAcknowledgeText: { color: '#FFFFFF', fontSize: 15, fontWeight: '700' },
+  restartButton: {
+    backgroundColor: '#16A34A',
+  },
+  safetyButtonText: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: '#FFFFFF',
+  },
 });

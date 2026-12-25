@@ -1,5 +1,6 @@
 import React, { Suspense, lazy } from 'react';
 import { View, ActivityIndicator } from 'react-native';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { NavigationContainer } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { RootStackParamList } from './src/types/milo';
@@ -48,8 +49,10 @@ const AppNavigator = () => {
 
 export default function App() {
   return (
-    <MiloProvider>
-      <AppNavigator />
-    </MiloProvider>
+    <SafeAreaProvider>
+      <MiloProvider>
+        <AppNavigator />
+      </MiloProvider>
+    </SafeAreaProvider>
   );
 }

@@ -1,223 +1,315 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
-  View,
+  Keyboard,
+  StyleSheet,
+  Switch,
   Text,
   TextInput,
   TouchableOpacity,
-  Switch,
-  StyleSheet,
-  SafeAreaView,
-  Keyboard,
+  View,
 } from 'react-native';
-import { NativeStackScreenProps } from '@react-navigation/native-stack';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import Slider from '@react-native-community/slider';
-import { RootStackParamList } from '../types/milo';
+import { useNavigation } from '@react-navigation/native';
 import { useMilo } from '../context/MiloContext';
-import { ArrowLeftIcon } from '../components/Icons';
 import { KeyboardScreen } from '../components/KeyboardScreen';
+import { ArrowLeftIcon } from '../components/Icons';
 
-type Props = NativeStackScreenProps<RootStackParamList, 'Settings'>;
-
-const snapFive = (val: number) => Math.round(Math.max(10, Math.min(100, val)) / 5) * 5;
-
-export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
+export const SettingsScreen: React.FC = () => {
+  const navigation = useNavigation<any>();
   const { safety, updateSafety, logout, showToast } = useMilo();
+
   const [speedText, setSpeedText] = useState(String(safety.maxDriveSpeed));
+  const [isEditingSpeed, setIsEditingSpeed] = useState(false);
 
-  const handleSliderChange = (raw: number) => {
-    const snapped = snapFive(raw);
-    updateSafety({ maxDriveSpeed: snapped });
-    setSpeedText(String(snapped));
-  };
+  // Sync from context only when the user is NOT actively typing
+  useEffect(() => {
+    if (!isEditingSpeed) {
+      setSpeedText(String(safety.maxDriveSpeed));
+    }
+  }, [safety.maxDriveSpeed, isEditingSpeed]);
 
-  const handleSpeedInputChange = (val: string) => {
-    if (val === '') {
-      setSpeedText('');
+  const handleSpeedInputChange = (raw: string) => {
+    const digitsOnly = raw.replace(/[^0-9]/g, '');
+
+    // Block typing values above 100 (e.g., typing "150" ignores the "0")
+    if (digitsOnly !== '' && Number(digitsOnly) > 100) {
       return;
     }
-    // Reject non-digits
-    if (!/^\d+$/.test(val)) return;
 
-    const parsed = parseInt(val, 10);
-    // Reject keystrokes that exceed 100 instead of jumping to 100
-    if (parsed > 100) return;
-
-    setSpeedText(val);
-    if (parsed >= 10) {
-      updateSafety({ maxDriveSpeed: parsed });
-    }
+    // Update local state only — do NOT call updateSafety() while typing
+    setSpeedText(digitsOnly);
   };
 
-  const handleSpeedBlur = () => {
-    Keyboard.dismiss();
-    const parsed = parseInt(speedText, 10);
-    if (Number.isNaN(parsed) || parsed < 10) {
+  const commitSpeedInput = () => {
+    setIsEditingSpeed(false);
+
+    if (speedText.trim() === '') {
       setSpeedText(String(safety.maxDriveSpeed));
       showToast('Enter a maximum speed between 10 and 100.', 'error');
       return;
     }
+
+    const parsed = Number(speedText);
+    if (Number.isNaN(parsed) || parsed < 10 || parsed > 100) {
+      setSpeedText(String(safety.maxDriveSpeed));
+      showToast('Enter a maximum speed between 10 and 100.', 'error');
+      return;
+    }
+
+    // Commit once on Done or blur
     updateSafety({ maxDriveSpeed: parsed });
     setSpeedText(String(parsed));
   };
 
   return (
-    <SafeAreaView style={styles.container}>
-      <KeyboardScreen>
-        <View style={styles.content}>
-          <View>
-            <TouchableOpacity style={styles.backRow} onPress={() => navigation.goBack()}>
-              <ArrowLeftIcon size={20} color="#0F172A" />
-              <Text style={styles.backText}>Back</Text>
-            </TouchableOpacity>
+    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right', 'bottom']}>
+      <KeyboardScreen contentContainerStyle={styles.container}>
+        <View style={styles.topSection}>
+          <TouchableOpacity
+            style={styles.backButton}
+            onPress={() => navigation.goBack()}
+            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+          >
+            <ArrowLeftIcon size={20} color="#0F172A" />
+            <Text style={styles.backText}>Back</Text>
+          </TouchableOpacity>
 
-            <Text style={styles.heading}>Settings</Text>
+          <Text style={styles.title}>Settings</Text>
 
-            <Text style={styles.sectionTitle}>Connection & Security</Text>
-            <View style={styles.card}>
-              <View style={[styles.row, styles.rowBorder, styles.rowBetween]}>
-                <Text style={styles.rowText}>MILO Status</Text>
-                <Text style={styles.badgeConnected}>Connected</Text>
-              </View>
-              <View style={[styles.row, styles.rowBetween]}>
-                <Text style={styles.rowText}>Privacy</Text>
-                <Text style={styles.badgeMuted}>End-to-End Encrypted</Text>
-              </View>
+          <Text style={styles.sectionLabel}>CONNECTION & SECURITY</Text>
+          <View style={styles.card}>
+            <View style={styles.row}>
+              <Text style={styles.rowTitle}>MILO Status</Text>
+              <Text style={styles.statusConnected}>Connected</Text>
             </View>
-
-            <Text style={styles.sectionTitle}>Safety Preferences</Text>
-            <View style={styles.card}>
-              <View style={[styles.row, styles.rowBorder, styles.rowBetween]}>
-                <Text style={styles.rowText}>Require password for Manual Drive</Text>
-                <Switch
-                  value={safety.requirePinForManualDrive}
-                  onValueChange={(val) => updateSafety({ requirePinForManualDrive: val })}
-                  trackColor={{ false: '#CBD5E1', true: '#0284C7' }}
-                  thumbColor="#FFFFFF"
-                />
-              </View>
-
-              <View style={[styles.sliderBlock, styles.rowBorder]}>
-                <View style={styles.rowBetween}>
-                  <View>
-                    <Text style={styles.rowText}>Maximum speed</Text>
-                    <Text style={styles.helperSubtext}>
-                      Caps the 100% ceiling on Manual Drive
-                    </Text>
-                  </View>
-                  <View style={styles.numberBox}>
-                    <TextInput
-                      style={styles.numberInput}
-                      value={speedText}
-                      onChangeText={handleSpeedInputChange}
-                      onBlur={handleSpeedBlur}
-                      onSubmitEditing={handleSpeedBlur}
-                      returnKeyType="done"
-                      keyboardType="numeric"
-                      maxLength={3}
-                    />
-                    <Text style={styles.percentText}>%</Text>
-                  </View>
-                </View>
-                <Slider
-                  style={{ width: '100%', height: 36 }}
-                  minimumValue={10}
-                  maximumValue={100}
-                  step={5}
-                  value={snapFive(safety.maxDriveSpeed)}
-                  onValueChange={handleSliderChange}
-                  minimumTrackTintColor="#0284C7"
-                  maximumTrackTintColor="#CBD5E1"
-                  thumbTintColor="#0F172A"
-                />
-              </View>
-
-              <View style={[styles.row, styles.rowBetween]}>
-                <Text style={styles.rowText}>Auto-Pause on signal loss</Text>
-                <Switch
-                  value={safety.autoPauseOnSignalLoss}
-                  onValueChange={(val) => updateSafety({ autoPauseOnSignalLoss: val })}
-                  trackColor={{ false: '#CBD5E1', true: '#0284C7' }}
-                  thumbColor="#FFFFFF"
-                />
-              </View>
+            <View style={styles.divider} />
+            <View style={styles.row}>
+              <Text style={styles.rowTitle}>Privacy</Text>
+              <Text style={styles.statusEncrypted}>End-to-End Encrypted</Text>
             </View>
           </View>
 
-          <TouchableOpacity style={styles.logoutButton} onPress={logout}>
-            <Text style={styles.logoutText}>Log Out</Text>
-          </TouchableOpacity>
+          <Text style={styles.sectionLabel}>SAFETY PREFERENCES</Text>
+          <View style={styles.card}>
+            <View style={styles.row}>
+              <Text style={styles.rowTitle}>Require password for Manual Drive</Text>
+              <Switch
+                value={safety.requirePinForManualDrive}
+                onValueChange={(value) =>
+                  updateSafety({ requirePinForManualDrive: value })
+                }
+                trackColor={{ false: '#CBD5E1', true: '#0284C7' }}
+                thumbColor="#FFFFFF"
+              />
+            </View>
+
+            <View style={styles.divider} />
+
+            <View style={styles.speedBlock}>
+              <View style={styles.speedHeader}>
+                <View style={styles.speedLabelWrap}>
+                  <Text style={styles.rowTitle}>Maximum speed</Text>
+                  <Text style={styles.speedSubtitle}>
+                    Caps the 100% ceiling on Manual Drive
+                  </Text>
+                </View>
+
+                <View style={styles.speedInputWrap}>
+                  <TextInput
+                    value={speedText}
+                    onChangeText={handleSpeedInputChange}
+                    onFocus={() => setIsEditingSpeed(true)}
+                    onBlur={commitSpeedInput}
+                    onSubmitEditing={() => {
+                      commitSpeedInput();
+                      Keyboard.dismiss();
+                    }}
+                    keyboardType="number-pad"
+                    returnKeyType="done"
+                    maxLength={3}
+                    style={styles.speedInput}
+                  />
+                  <Text style={styles.percentSign}>%</Text>
+                </View>
+              </View>
+
+              <Slider
+                style={styles.slider}
+                minimumValue={10}
+                maximumValue={100}
+                step={5}
+                value={safety.maxDriveSpeed}
+                onSlidingComplete={(value) => {
+                  const rounded = Math.round(value);
+                  updateSafety({ maxDriveSpeed: rounded });
+                  setSpeedText(String(rounded));
+                }}
+                minimumTrackTintColor="#0284C7"
+                maximumTrackTintColor="#CBD5E1"
+                thumbTintColor="#0F172A"
+              />
+            </View>
+
+            <View style={styles.divider} />
+
+            <View style={styles.row}>
+              <Text style={styles.rowTitle}>Auto-Pause on signal loss</Text>
+              <Switch
+                value={safety.autoPauseOnSignalLoss}
+                onValueChange={(value) => updateSafety({ autoPauseOnSignalLoss: value })}
+                trackColor={{ false: '#CBD5E1', true: '#0284C7' }}
+                thumbColor="#FFFFFF"
+              />
+            </View>
+          </View>
         </View>
+
+        <TouchableOpacity style={styles.logoutButton} onPress={logout}>
+          <Text style={styles.logoutText}>Log Out</Text>
+        </TouchableOpacity>
       </KeyboardScreen>
     </SafeAreaView>
   );
 };
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#F1F5F9' },
-  content: {
+  safeArea: {
     flex: 1,
-    paddingHorizontal: 24,
-    paddingVertical: 16,
-    justifyContent: 'space-between',
+    backgroundColor: '#F1F5F9',
   },
-  backRow: {
+  container: {
+    flexGrow: 1,
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    paddingBottom: 24,
+  },
+  topSection: {
+    gap: 12,
+  },
+  backButton: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    marginBottom: 14,
     alignSelf: 'flex-start',
+    gap: 6,
+    paddingVertical: 4,
   },
-  backText: { fontSize: 15, fontWeight: '600', color: '#0F172A' },
-  heading: { fontSize: 28, fontWeight: '800', color: '#0F172A', marginBottom: 18 },
-  sectionTitle: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#475569',
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
+  backText: {
+    fontSize: 15,
+    fontWeight: '600',
+    color: '#0F172A',
+  },
+  title: {
+    fontSize: 28,
+    fontWeight: '800',
+    color: '#0F172A',
     marginBottom: 8,
-    marginTop: 14,
+  },
+  sectionLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+    letterSpacing: 0.6,
+    color: '#64748B',
+    marginTop: 8,
+    marginBottom: 2,
   },
   card: {
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    borderRadius: 14,
     backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    paddingHorizontal: 16,
+    paddingVertical: 4,
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.04,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 2,
   },
-  row: { paddingHorizontal: 16, paddingVertical: 15 },
-  rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  rowBorder: { borderBottomWidth: 1, borderBottomColor: '#F1F5F9' },
-  rowText: { fontSize: 14, fontWeight: '500', color: '#0F172A' },
-  helperSubtext: { fontSize: 11, color: '#64748B', marginTop: 2 },
-  badgeConnected: { fontSize: 13, fontWeight: '700', color: '#16A34A' },
-  badgeMuted: { fontSize: 13, fontWeight: '600', color: '#0284C7' },
-  sliderBlock: { paddingHorizontal: 16, paddingTop: 14, paddingBottom: 8 },
-  numberBox: {
+  row: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#F8FAFC',
-    borderWidth: 1,
-    borderColor: '#CBD5E1',
-    borderRadius: 8,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
+    justifyContent: 'space-between',
+    paddingVertical: 14,
+    gap: 12,
   },
-  numberInput: {
-    width: 36,
+  rowTitle: {
+    flex: 1,
+    fontSize: 15,
+    fontWeight: '600',
+    color: '#0F172A',
+  },
+  statusConnected: {
     fontSize: 14,
     fontWeight: '700',
-    color: '#0F172A',
+    color: '#16A34A',
+  },
+  statusEncrypted: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#0284C7',
+  },
+  divider: {
+    height: 1,
+    backgroundColor: '#E2E8F0',
+  },
+  speedBlock: {
+    paddingVertical: 14,
+    gap: 10,
+  },
+  speedHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  speedLabelWrap: {
+    flex: 1,
+  },
+  speedSubtitle: {
+    fontSize: 12,
+    color: '#64748B',
+    marginTop: 2,
+  },
+  speedInputWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 10,
+    backgroundColor: '#F8FAFC',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    gap: 4,
+  },
+  speedInput: {
+    minWidth: 38,
     textAlign: 'right',
+    fontSize: 15,
+    fontWeight: '700',
+    color: '#0F172A',
     padding: 0,
   },
-  percentText: { fontSize: 13, fontWeight: '600', color: '#64748B', marginLeft: 2 },
+  percentSign: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#64748B',
+  },
+  slider: {
+    width: '100%',
+    height: 36,
+  },
   logoutButton: {
+    marginTop: 24,
     backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: '#FECACA',
-    borderRadius: 12,
+    borderRadius: 14,
     paddingVertical: 15,
     alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#FECACA',
   },
-  logoutText: { fontSize: 15, fontWeight: '700', color: '#DC2626' },
+  logoutText: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: '#DC2626',
+  },
 });

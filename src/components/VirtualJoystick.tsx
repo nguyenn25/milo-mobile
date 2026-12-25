@@ -1,116 +1,154 @@
-import React, { useRef } from 'react';
-import { View, PanResponder, StyleSheet, Animated } from 'react-native';
+import React, { useMemo, useRef, useState } from 'react';
+import { Keyboard, PanResponder, StyleSheet, Text, View } from 'react-native';
 
-interface Props {
+interface VirtualJoystickProps {
   size?: number;
+  disabled?: boolean;
   onMove: (x: number, y: number) => void;
-  onRelease: () => void;
+  onRelease?: () => void;
 }
 
-export const VirtualJoystick: React.FC<Props> = ({ size = 148, onMove, onRelease }) => {
-  const knobSize = 46;
+export const VirtualJoystick: React.FC<VirtualJoystickProps> = ({
+  size = 180,
+  disabled = false,
+  onMove,
+  onRelease,
+}) => {
+  const knobSize = Math.round(size * 0.34);
   const maxRadius = (size - knobSize) / 2;
-  const pan = useRef(new Animated.ValueXY({ x: 0, y: 0 })).current;
-  const lastSentRef = useRef<{ x: number; y: number; time: number } | null>(null);
 
-  const resetStick = () => {
-    Animated.spring(pan, {
-      toValue: { x: 0, y: 0 },
-      useNativeDriver: false,
-    }).start();
-    if (lastSentRef.current !== null) {
-      lastSentRef.current = null;
-      onRelease();
+  const [knobOffset, setKnobOffset] = useState({ x: 0, y: 0 });
+  const lastEmitRef = useRef(0);
+
+  const clampAndEmit = (dx: number, dy: number) => {
+    const distance = Math.sqrt(dx * dx + dy * dy);
+    const scale = distance > maxRadius ? maxRadius / distance : 1;
+
+    const clampedX = dx * scale;
+    const clampedY = dy * scale;
+
+    setKnobOffset({ x: clampedX, y: clampedY });
+
+    const now = Date.now();
+    if (now - lastEmitRef.current >= 60) {
+      lastEmitRef.current = now;
+      // Normalized [-1, 1]; invert Y so pushing up sends positive forward velocity
+      const normX = clampedX / maxRadius;
+      const normY = -clampedY / maxRadius;
+      onMove(Number(normX.toFixed(2)), Number(normY.toFixed(2)));
     }
   };
 
-  const panResponder = useRef(
-    PanResponder.create({
-      onStartShouldSetPanResponder: () => true,
-      onMoveShouldSetPanResponder: () => true,
-      onShouldBlockNativeResponder: () => true,
-      onPanResponderGrant: () => {
-        lastSentRef.current = null;
-      },
-      onPanResponderMove: (_, gesture) => {
-        let dx = gesture.dx;
-        let dy = gesture.dy;
-        const dist = Math.sqrt(dx * dx + dy * dy);
+  const resetKnob = () => {
+    setKnobOffset({ x: 0, y: 0 });
+    onMove(0, 0);
+    onRelease?.();
+  };
 
-        // Clamp thumb inside the outer steering ring
-        if (dist > maxRadius) {
-          dx = (dx / dist) * maxRadius;
-          dy = (dy / dist) * maxRadius;
-        }
-
-        pan.setValue({ x: dx, y: dy });
-
-        const normX = Number((dx / maxRadius).toFixed(2));
-        const normY = Number((-dy / maxRadius).toFixed(2));
-        const now = Date.now();
-        const prev = lastSentRef.current;
-
-        // Deduplicate & throttle so holding outside the ring doesn't spam identical packets
-        const changed =
-          !prev || Math.abs(normX - prev.x) >= 0.03 || Math.abs(normY - prev.y) >= 0.03;
-        const elapsed = !prev || now - prev.time >= 60;
-
-        if (changed && elapsed) {
-          lastSentRef.current = { x: normX, y: normY, time: now };
-          onMove(normX, normY);
-        }
-      },
-      onPanResponderRelease: resetStick,
-      onPanResponderTerminate: resetStick,
-    })
-  ).current;
+  const panResponder = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => {
+          Keyboard.dismiss();
+          return !disabled;
+        },
+        onMoveShouldSetPanResponder: () => !disabled,
+        onPanResponderGrant: () => {
+          Keyboard.dismiss();
+        },
+        onPanResponderMove: (_evt, gestureState) => {
+          if (disabled) return;
+          clampAndEmit(gestureState.dx, gestureState.dy);
+        },
+        onPanResponderRelease: () => {
+          resetKnob();
+        },
+        onPanResponderTerminate: () => {
+          resetKnob();
+        },
+      }),
+    [disabled, maxRadius]
+  );
 
   return (
-    <View style={[styles.outerRing, { width: size, height: size, borderRadius: size / 2 }]}>
+    <View style={styles.wrapper}>
       <View
         style={[
-          styles.innerRing,
-          { width: size * 0.66, height: size * 0.66, borderRadius: (size * 0.66) / 2 },
-        ]}
-      />
-      <Animated.View
-        {...panResponder.panHandlers}
-        style={[
-          styles.knob,
+          styles.outerRing,
           {
-            width: knobSize,
-            height: knobSize,
-            borderRadius: knobSize / 2,
-            transform: pan.getTranslateTransform(),
+            width: size,
+            height: size,
+            borderRadius: size / 2,
           },
+          disabled && styles.disabledRing,
         ]}
-      />
+        {...panResponder.panHandlers}
+      >
+        <View
+          style={[
+            styles.innerRing,
+            {
+              width: size * 0.62,
+              height: size * 0.62,
+              borderRadius: (size * 0.62) / 2,
+            },
+          ]}
+        />
+        <View
+          style={[
+            styles.knob,
+            {
+              width: knobSize,
+              height: knobSize,
+              borderRadius: knobSize / 2,
+              transform: [{ translateX: knobOffset.x }, { translateY: knobOffset.y }],
+            },
+            disabled && styles.disabledKnob,
+          ]}
+        />
+      </View>
+      <Text style={styles.caption}>
+        {disabled ? 'Locked while Safety Stop is active' : 'Drag to steer • Release to stop'}
+      </Text>
     </View>
   );
 };
 
 const styles = StyleSheet.create({
+  wrapper: {
+    alignItems: 'center',
+    gap: 10,
+  },
   outerRing: {
     backgroundColor: '#E2E8F0',
     borderWidth: 2,
     borderColor: '#CBD5E1',
-    justifyContent: 'center',
     alignItems: 'center',
+    justifyContent: 'center',
   },
   innerRing: {
     position: 'absolute',
+    backgroundColor: '#F1F5F9',
     borderWidth: 1,
-    borderColor: '#94A3B8',
-    borderStyle: 'dashed',
+    borderColor: '#CBD5E1',
   },
   knob: {
     backgroundColor: '#0284C7',
-    borderWidth: 2,
-    borderColor: '#FFFFFF',
-    elevation: 3,
     shadowColor: '#0F172A',
-    shadowOpacity: 0.18,
-    shadowRadius: 5,
-    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.22,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 3 },
+    elevation: 4,
+  },
+  disabledRing: {
+    opacity: 0.55,
+  },
+  disabledKnob: {
+    backgroundColor: '#64748B',
+  },
+  caption: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#64748B',
   },
 });

@@ -1,5 +1,6 @@
 import React from 'react';
-import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
+import { Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AlertCircleIcon, CloseIcon } from './Icons';
 
 export interface ToastMessage {
@@ -14,63 +15,99 @@ interface ToastBannerProps {
 }
 
 export const ToastBanner: React.FC<ToastBannerProps> = ({ toast, onDismiss }) => {
+  const insets = useSafeAreaInsets();
+
   if (!toast) return null;
 
   const isError = toast.type === 'error';
   const isSuccess = toast.type === 'success';
 
+  const bannerStyle = isError
+    ? styles.errorBanner
+    : isSuccess
+      ? styles.successBanner
+      : styles.infoBanner;
+
+  const textStyle = isError
+    ? styles.errorText
+    : isSuccess
+      ? styles.successText
+      : styles.infoText;
+
+  const iconColor = isError ? '#B91C1C' : isSuccess ? '#15803D' : '#0369A1';
+  const topOffset = Math.max(insets.top, Platform.OS === 'android' ? 24 : 12) + 8;
+
   return (
     <View
+      pointerEvents="box-none"
       style={[
-        styles.banner,
-        isError ? styles.errorBg : isSuccess ? styles.successBg : styles.infoBg,
+        styles.wrapper,
+        {
+          top: topOffset,
+          left: Math.max(insets.left, 16),
+          right: Math.max(insets.right, 16),
+        },
       ]}
     >
-      <AlertCircleIcon
-        size={18}
-        color={isError ? '#DC2626' : isSuccess ? '#16A34A' : '#0284C7'}
-      />
-      <Text
-        style={[
-          styles.text,
-          isError ? styles.errorText : isSuccess ? styles.successText : styles.infoText,
-        ]}
-      >
-        {toast.text}
-      </Text>
-      <TouchableOpacity onPress={onDismiss} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-        <CloseIcon size={16} color="#475569" />
-      </TouchableOpacity>
+      <View style={[styles.banner, bannerStyle]}>
+        <AlertCircleIcon size={18} color={iconColor} />
+        <Text style={[styles.text, textStyle]}>{toast.text}</Text>
+        <TouchableOpacity
+          onPress={onDismiss}
+          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+          accessibilityLabel="Dismiss message"
+        >
+          <CloseIcon size={18} color={iconColor} />
+        </TouchableOpacity>
+      </View>
     </View>
   );
 };
 
 const styles = StyleSheet.create({
-  banner: {
+  wrapper: {
     position: 'absolute',
-    top: 16,
-    alignSelf: 'center',
-    width: '92%',
-    maxWidth: 460,
     zIndex: 9999,
+    elevation: 10,
+  },
+  banner: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 8,
     paddingHorizontal: 14,
     paddingVertical: 12,
     borderRadius: 12,
     borderWidth: 1,
     shadowColor: '#0F172A',
-    shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.12,
     shadowRadius: 8,
-    elevation: 6,
+    shadowOffset: { width: 0, height: 3 },
   },
-  errorBg: { backgroundColor: '#FEF2F2', borderColor: '#FECACA' },
-  successBg: { backgroundColor: '#F0FDF4', borderColor: '#BBF7D0' },
-  infoBg: { backgroundColor: '#F0F9FF', borderColor: '#BAE6FD' },
-  text: { flex: 1, fontSize: 13, fontWeight: '600' },
-  errorText: { color: '#991B1B' },
-  successText: { color: '#166534' },
-  infoText: { color: '#075985' },
+  errorBanner: {
+    backgroundColor: '#FEF2F2',
+    borderColor: '#FECACA',
+  },
+  successBanner: {
+    backgroundColor: '#F0FDF4',
+    borderColor: '#BBF7D0',
+  },
+  infoBanner: {
+    backgroundColor: '#F0F9FF',
+    borderColor: '#BAE6FD',
+  },
+  text: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '600',
+    lineHeight: 18,
+  },
+  errorText: {
+    color: '#991B1B',
+  },
+  successText: {
+    color: '#166534',
+  },
+  infoText: {
+    color: '#075985',
+  },
 });
