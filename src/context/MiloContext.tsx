@@ -1,6 +1,8 @@
-import React, { createContext, useContext, useState, useRef } from 'react';
+import React, { createContext, useContext, useState, useRef, useEffect } from 'react';
 import { RobotState, SafetySettings } from '../types/milo';
 import { ToastBanner, ToastMessage } from '../components/ToastBanner';
+
+const ROBOT_WS_URL = process.env.EXPO_PUBLIC_ROBOT_WS_URL ?? 'ws://localhost:8765';
 
 export const AUTHORIZED_USERS: Record<string, string> = {
   'milo-test': 'Milo#2026',
@@ -46,6 +48,41 @@ export const MiloProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [batteryPercent] = useState(85);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const wsRef = useRef<WebSocket | null>(null);
+
+  useEffect(() => {
+    const ws = new WebSocket(ROBOT_WS_URL);
+    wsRef.current = ws;
+
+    ws.onopen = () => {
+      console.log('[WS] Connected to', ROBOT_WS_URL);
+    };
+
+    ws.onmessage = (event) => {
+      try {
+        const msg = JSON.parse(event.data);
+        console.log('[WS <- Robot]', msg);
+        if (msg.type === 'reply' && msg.text) {
+          showToast(msg.text, 'info');
+        }
+      } catch (err) {
+        console.log('[WS] Bad JSON from robot:', event.data);
+      }
+    };
+
+    ws.onerror = (err) => {
+      console.log('[WS] Error:', err);
+    };
+
+    ws.onclose = () => {
+      console.log('[WS] Disconnected');
+    };
+
+    return () => {
+      ws.close();
+    };
+  }, []);
+
 
   const [safety, setSafety] = useState<SafetySettings>({
     requirePinForManualDrive: true,
@@ -121,7 +158,12 @@ export const MiloProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const sendAiCommand = (text: string) => {
-    console.log('[WS -> AI Node] Command:', { type: 'ai_command', payload: text });
+    console.log('[WS -> AI Node] Command:', { type: 'text', text });
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'text', text}));
+    } else {
+      showToast('Robot WebSocket is not connected yet.', 'error');
+    }
     setRobotState('Navigating');
   };
 
